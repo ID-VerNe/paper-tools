@@ -10,3 +10,4 @@ package = true
 
 [project.scripts]
 pdf-doi = "pdf_doi_toolkit.main:main"
+s2-bib-check = "pdf_doi_toolkit.bib_verify:main"

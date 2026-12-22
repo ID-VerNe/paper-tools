@@ -15,6 +15,7 @@ import sys
 
 from .matcher import DOIMatcher
 from .config import CACHE_DEFAULT_FILENAME
+from .semantic_scholar import SemanticScholarClient
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,6 +28,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="PDF 所在目录（必需）")
     parser.add_argument("--fuzzy", action="store_true",
                         help="启用模糊文件名匹配兜底")
+    parser.add_argument("--s2-fallback", action="store_true",
+                        help="启用 Semantic Scholar 标题兜底（CrossRef 未命中时）")
+    parser.add_argument("--s2-backend", default="auto",
+                        choices=["auto", "web", "browser", "graph"],
+                        help="Semantic Scholar 后端（默认 auto: web → browser → graph）")
     parser.add_argument("--ocr", action="store_true",
                         help="启用 DeepSeek-OCR 文本提取（付费、慢）")
     parser.add_argument("--ocr-dir",
@@ -91,6 +97,11 @@ def main():
     # 3. CrossRef 查询
     matcher.run_crossref_check()
 
+    # 3b. Semantic Scholar 兜底（可选）
+    if args.s2_fallback:
+        matcher.s2 = SemanticScholarClient(backend=args.s2_backend)
+        matcher.run_s2_fallback()
+
     # 4. 模糊文件名匹配
     if args.fuzzy:
         matcher.run_fuzzy_fallback()
@@ -134,6 +145,8 @@ def main():
     print("=" * 50)
     print(f"  扫描总数:     {s['total_pdfs_scanned']}")
     print(f"  CrossRef 匹配: {s['crossref_matched']}")
+    if s.get("s2_matched"):
+        print(f"  S2 兜底匹配:  {s['s2_matched']}")
     if s['fuzzy_attempted']:
         print(f"  模糊匹配:     {s['fuzzy_matched']} / {s['fuzzy_attempted']}")
     if s['ocr_attempted']:

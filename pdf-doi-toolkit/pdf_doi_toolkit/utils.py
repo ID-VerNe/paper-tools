@@ -2,6 +2,7 @@
 工具函数：作者名标准化、匹配、DOI 格式处理等。
 """
 
+import difflib
 import re
 import unicodedata
 
@@ -68,6 +69,61 @@ def authors_match(json_author: str, cr_author: str) -> bool:
             return True
 
     return False
+
+
+def _ascii_fold(text: str) -> str:
+    """去掉重音符号（ü → u, é → e）。"""
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
+def _name_tokens(name: str) -> list:
+    """'Rüdiger  El-Sayed Aly' → ['rudiger', 'el', 'sayed', 'aly']。"""
+    text = _ascii_fold(name).lower()
+    text = re.sub(r"[‐‑‒–—―−]+", " ", text)
+    return re.findall(r"[a-z0-9]+", text)
+
+
+def _surname_similar(a: str, b: str) -> bool:
+    """姓氏比较：相同 / 前缀截断 / 拼写近似（ratio ≥ 0.85，且至少 4 个字符）。"""
+    if a == b:
+        return True
+    if len(a) >= 4 and len(b) >= 4:
+        if a.startswith(b) or b.startswith(a):
+            return True
+        return difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
+    return False
+
+
+def strict_authors_match(name_a: str, name_b: str) -> bool:
+    """
+    严格作者匹配（用于 Semantic Scholar 兜底 / .bib 核验这类「宁可漏报不可错报」的场景）。
+
+    规则:
+      - 姓相同（容忍截断与近似拼写），且 名首字母一致（容忍缩写、中间名缺失）
+      - 单段姓名（如 'Achiam'）只比姓
+
+    与宽松版 authors_match 的差异: 不再对整名做字符重叠，
+    避免 'Tianyi Chen' ≈ 'Min Zhang'、'Ahmed S. Zamzam' ≈ 'Yuhao Zhou' 这类误判。
+
+    示例:
+      "Joshua Achiam" vs "Josh Achiam"               → True
+      "Thomas N. Kipf" vs "Thomas Kipf"              → True
+      "Xiang-Yu Meng" vs "Xiangyu Meng"              → True
+      "Kalahdaran" vs "Kaladharan"                   → True
+      "Tianyi Chen" vs "Min Zhang"                   → False
+      "Ahmed S. Zamzam" vs "Yuhao Zhou"              → False
+    """
+    a = _name_tokens(name_a)
+    b = _name_tokens(name_b)
+    if not a or not b:
+        return False
+    if not _surname_similar(a[-1], b[-1]):
+        return False
+    # 单段姓名没有名字信息，只比姓
+    if len(a) == 1 or len(b) == 1:
+        return True
+    return a[0][0] == b[0][0]
 
 
 def doi_safe(doi: str) -> str:

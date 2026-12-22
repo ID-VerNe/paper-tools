@@ -36,10 +36,12 @@ from .config import (
 from .crossref import CrossRefClient
 from .fuzzy import FilenameParser
 from .scanner import PDFScanner
+from .semantic_scholar import SemanticScholarClient
 from .title_extractor import TitleExtractor
 from .utils import (
     authors_match,
     doi_safe,
+    strict_authors_match,
     strip_supplement,
 )
 
@@ -52,15 +54,18 @@ class DOIMatcher:
         summary_dir: PDF 所在目录
         output_dir: 报告输出目录（默认同 summary_dir）
         crossref_client: 可选的 CrossRefClient 实例
+        s2_client: 可选的 SemanticScholarClient 实例（run_s2_fallback 用，懒创建）
     """
 
     def __init__(self, summary_dir: str, output_dir: str = None,
                  crossref_client: CrossRefClient = None,
                  cache_path: str = None, no_cache: bool = False,
-                 ocr_dir: str = None):
+                 ocr_dir: str = None,
+                 s2_client: SemanticScholarClient = None):
         self.summary_dir = summary_dir
         self.output_dir = output_dir or summary_dir
         self.cr = crossref_client or CrossRefClient()
+        self.s2 = s2_client
         self.scanner = PDFScanner(summary_dir)
 
         self.entries = []
@@ -244,6 +249,96 @@ class DOIMatcher:
                 "source": "crossref",
             })
         return res
+
+    # ------------------------------------------------------------------
+    #  Semantic Scholar 兜底（CrossRef 未命中时可选启用）
+    # ------------------------------------------------------------------
+
+    def run_s2_fallback(self) -> list:
+        """
+        对 CrossRef 未命中的条目，用 Semantic Scholar 按标题兜底查询。
+
+        只处理「有标题 且 当前结果无 cr_doi」的条目（不覆盖已有 CrossRef 结果）:
+          - A 组（有 title+author）: S2 结果须通过 author 验证才 match=True
+          - B 组（有 title 无 author）: 找到即 match=True（同 CrossRef B 组策略）
+
+        命中时原地更新该条结果（source="s2"），并写入 s2_* 字段（CorpusID/venue/卷页）。
+        在 run_crossref_check() 之后、run_fuzzy_fallback() 之前调用。
+
+        返回: list[dict] — 本次被 S2 判定匹配的结果行
+        """
+        if self.s2 is None:
+            self.s2 = SemanticScholarClient()
+
+        to_process = []
+        for entry in self.entries:
+            if not entry.get("json_title"):
+                continue
+            result = self._find_result(entry["pdf_name"])
+            if result is None or result.get("cr_doi"):
+                continue
+            to_process.append(entry)
+
+        if not to_process:
+            return []
+
+        print(f"Semantic Scholar 兜底: {len(to_process)} 篇...")
+        s2_hits = []
+
+        for i, entry in enumerate(to_process, 1):
+            pdf_name = entry["pdf_name"]
+            title = entry["json_title"]
+            author = entry.get("json_author", "")
+            result = self._find_result(pdf_name)
+
+            rec = self.s2.search_by_title(title, author or None)
+            note = rec.get("note", "not_found")
+
+            # 无论是否命中，都把 S2 旁证写进结果行，方便报告里人工核对
+            result["s2_corpus_id"] = rec.get("corpus_id")
+            result["s2_venue"] = rec.get("venue", "")
+            result["s2_year"] = rec.get("year", "")
+            result["s2_volume"] = rec.get("volume", "")
+            result["s2_pages"] = rec.get("pages", "")
+            result["s2_author"] = rec.get("author", "")
+            result["s2_title"] = rec.get("title", "")
+
+            if note != "ok":
+                print(f"  [SKIP] {i}/{len(to_process)} {pdf_name[:40]} -> {note}")
+                result["s2_note"] = note
+                continue
+
+            if author and not strict_authors_match(author, rec.get("author", "")):
+                print(f"  [MISMATCH] {i}/{len(to_process)} {pdf_name[:40]} -> "
+                      f"{rec.get('author', '?')}")
+                result["s2_note"] = (
+                    f"author_mismatch: {author} vs {rec.get('author', '?')}"
+                )
+                continue
+
+            doi = rec.get("doi") or ""
+            if not doi:
+                print(f"  [NO DOI] {i}/{len(to_process)} {pdf_name[:40]} -> "
+                      f"{rec.get('venue', '')} {rec.get('year', '')}")
+                result["s2_note"] = "found_no_doi"
+                continue
+
+            venue = rec.get("venue") or rec.get("journal") or ""
+            result.update({
+                "final_title": rec.get("title") or title,
+                "cr_doi": doi,
+                "cr_author": rec.get("author", ""),
+                "match": True,
+                "note": (f"s2: {venue} {rec.get('year', '')}".strip()
+                         + f" (corpus={rec.get('corpus_id')})"),
+                "source": "s2",
+                "s2_note": "ok",
+            })
+            self._cache_result(result)
+            s2_hits.append(result)
+            print(f"  [S2] {i}/{len(to_process)} {pdf_name[:40]} -> {doi}")
+
+        return s2_hits
 
     # ------------------------------------------------------------------
     #  .s001 批量处理
@@ -715,6 +810,10 @@ class DOIMatcher:
         ocr_entries = [r for r in self.results if r.get("note", "").startswith("ocr:")]
         ocr_matched = sum(1 for r in ocr_entries if r.get("match"))
         ocr_failed = sum(1 for r in ocr_entries if not r.get("cr_doi"))
+        s2_matched = sum(
+            1 for r in self.results
+            if r.get("source") == "s2" and r.get("match")
+        )
         return {
             "total_pdfs_scanned": len(self.entries),
             "cat_a": len(self._cat_a),
@@ -733,6 +832,7 @@ class DOIMatcher:
             "ocr_attempted": len(ocr_entries),
             "ocr_matched": ocr_matched,
             "ocr_failed": ocr_failed,
+            "s2_matched": s2_matched,
             "cache_hits": self._cache_hits if self._cache_path else 0,
         }
 
