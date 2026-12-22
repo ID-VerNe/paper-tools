@@ -12,6 +12,21 @@ CROSSREF_CONCURRENCY = 6
 CROSSREF_REQUEST_DELAY = 0.35  # 基本请求间隔（秒）
 CROSSREF_TIMEOUT = 15          # HTTP 超时（秒）
 
+# Semantic Scholar 配置（CrossRef 的兜底 / 交叉核验来源，可选）
+S2_WEB_BASE_URL = "https://www.semanticscholar.org/api/1"   # 站点内部 JSON API
+S2_GRAPH_BASE_URL = "https://api.semanticscholar.org/graph/v1"  # 官方 Graph API
+S2_WEB_CLIENT = "webapp-browser"     # 站点 API 必带头 X-S2-Client
+S2_WEB_UI_VERSION = "76e4dd63f69da02c48dbdc2cd65a5577f3aed5df"  # X-S2-UI-Version（站点前端发版后需更新）
+S2_BROWSER_DOMAIN = "www.semanticscholar.org"   # browser 后端 eval 域名
+S2_SEARCH_PAGE_SIZE = 5
+S2_TIMEOUT = 20
+S2_MAX_RETRIES = 3
+S2_REQUEST_DELAY = 0.5
+S2_TITLE_COVERAGE_MIN = 0.4      # 作者确认时，标题词覆盖率下限（低于此值视为 no_good_match）
+S2_TITLE_F1_STRONG = 0.9         # 无作者确认时，标题 F1（词面重合度）达标线
+S2_GRAPH_FIELDS = ("title,authors,year,venue,journal,externalIds,"
+                   "publicationVenue,citationStyles,publicationDate,publicationTypes")
+
 # 扫描配置
 SUMMARY_DIR_DEFAULT = None      # 由调用方指定
 OUTPUT_DIR_DEFAULT = None

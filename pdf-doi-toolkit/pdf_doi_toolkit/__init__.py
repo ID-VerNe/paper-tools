@@ -43,6 +43,11 @@ from .crossref import CrossRefClient
 from .fuzzy import FilenameParser, FilenameParseResult
 from .scanner import PDFScanner
 from .sciencedirect import ScienceDirectHandler
+from .semantic_scholar import (
+    SemanticScholarClient,
+    SemanticScholarBlockedError,
+    SemanticScholarRateLimitError,
+)
 from .title_extractor import TitleExtractor
 from .xmol import XMolFallback
 from .matcher import DOIMatcher
@@ -52,7 +57,9 @@ def simple_rename_pipeline(summary_dir: str, output_dir: str = None,
                            fuzzy_fallback: bool = False,
                            ocr_fallback: bool = False,
                            no_cache: bool = False,
-                           ocr_dir: str = None):
+                           ocr_dir: str = None,
+                           s2_fallback: bool = False,
+                           s2_client: SemanticScholarClient = None):
     """
     一键执行：扫描 → CrossRef 查询 → 重命名匹配的 → 保存报告。
 
@@ -60,6 +67,8 @@ def simple_rename_pipeline(summary_dir: str, output_dir: str = None,
         summary_dir: PDF 所在目录
         output_dir: 报告输出目录（默认同 summary_dir）
         fuzzy_fallback: 是否启用模糊文件名匹配兜底
+        s2_fallback: 是否启用 Semantic Scholar 标题兜底（CrossRef 未命中时）
+        s2_client: 可选的 SemanticScholarClient 实例
         ocr_fallback: 是否启用 DeepSeek-OCR 文本提取兜底（付费、慢）
         no_cache: 是否禁用本地缓存
         ocr_dir: DeepSeek-OCR 目录位置（默认自动探测）
@@ -68,10 +77,13 @@ def simple_rename_pipeline(summary_dir: str, output_dir: str = None,
         DOIMatcher 实例（含匹配结果）
     """
     matcher = DOIMatcher(summary_dir, output_dir,
-                         no_cache=no_cache, ocr_dir=ocr_dir)
+                         no_cache=no_cache, ocr_dir=ocr_dir,
+                         s2_client=s2_client)
     matcher.scan_pdfs()
     print(f"扫描完成: {len(matcher.entries)} 篇待处理")
     matcher.run_crossref_check()
+    if s2_fallback:
+        matcher.run_s2_fallback()
     if fuzzy_fallback:
         matcher.run_fuzzy_fallback()
     if ocr_fallback:
